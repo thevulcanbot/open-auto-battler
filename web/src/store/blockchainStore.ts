@@ -165,6 +165,7 @@ interface BlockchainStore {
   connect: () => Promise<void>;
   selectAccount: (account: any) => Promise<void>;
   startGame: (set_id?: number) => Promise<void>;
+  abandonGame: () => Promise<void>;
   refreshGameState: (force?: boolean) => Promise<void>;
   submitTurnOnChain: () => Promise<void>;
   fetchDeck: () => any[];
@@ -219,7 +220,8 @@ export const useBlockchainStore = create<BlockchainStore>((set, get) => ({
   connect: async () => {
     set({ isConnecting: true });
     try {
-      const client = createClient(withPolkadotSdkCompat(getWsProvider('ws://127.0.0.1:9944')));
+      const wsUrl = `ws://${window.location.hostname}:9944`;
+      const client = createClient(withPolkadotSdkCompat(getWsProvider(wsUrl)));
 
       // Subscribe to best blocks to show block number
       client.bestBlocks$.subscribe((blocks) => {
@@ -393,6 +395,21 @@ export const useBlockchainStore = create<BlockchainStore>((set, get) => ({
       await get().refreshGameState();
     } catch (err) {
       console.error('Start game failed:', err);
+    }
+  },
+
+  abandonGame: async () => {
+    const { api, selectedAccount } = get();
+    if (!api || !selectedAccount) return;
+
+    try {
+      const tx = api.tx.AutoBattle.abandon_game({});
+      await submitTx(tx, selectedAccount.polkadotSigner, 'AutoBattle.abandon_game');
+      set({ chainState: null });
+      useGameStore.setState({ view: null, cardSet: null, gameStarted: false });
+    } catch (err) {
+      console.error('Abandon game failed:', err);
+      throw err;
     }
   },
 
@@ -571,7 +588,8 @@ export const useBlockchainStore = create<BlockchainStore>((set, get) => ({
         for (const s of sets) {
           try {
             const entries = s.cards.map((c: any) => ({
-              card_id: typeof c.card_id === 'object' ? c.card_id.value ?? c.card_id[0] : c.card_id,
+              card_id:
+                typeof c.card_id === 'object' ? (c.card_id.value ?? c.card_id[0]) : c.card_id,
               rarity: c.rarity,
             }));
             engine.add_set(s.id, entries);
@@ -610,7 +628,11 @@ export const useBlockchainStore = create<BlockchainStore>((set, get) => ({
           description: Binary.fromText(metadata.description),
         },
       });
-      await submitTx(metaTx, selectedAccount.polkadotSigner, `AutoBattle.set_card_metadata(${cardId})`);
+      await submitTx(
+        metaTx,
+        selectedAccount.polkadotSigner,
+        `AutoBattle.set_card_metadata(${cardId})`
+      );
 
       await get().fetchCards();
     } catch (err) {

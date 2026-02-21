@@ -6,6 +6,7 @@ import { GameShell } from './GameShell';
 import { SetPreviewOverlay } from './SetPreviewOverlay';
 import { RotatePrompt } from './RotatePrompt';
 import { useInitGuard } from '../hooks';
+import { getCardEmoji } from '../utils/emoji';
 import { Link } from 'react-router-dom';
 
 export const BlockchainPage: React.FC = () => {
@@ -19,6 +20,7 @@ export const BlockchainPage: React.FC = () => {
     chainState,
     blockNumber,
     startGame,
+    abandonGame,
     refreshGameState,
     availableSets,
     fetchSets,
@@ -30,6 +32,8 @@ export const BlockchainPage: React.FC = () => {
 
   const [txLoading, setTxLoading] = useState(false);
   const [selectedSetId, setSelectedSetId] = useState(0);
+  const [resumeConfirmed, setResumeConfirmed] = useState(false);
+  const [showAbandonConfirm, setShowAbandonConfirm] = useState(false);
 
   // Guard for refresh to prevent double-call
   const refreshCalled = useRef(false);
@@ -50,10 +54,28 @@ export const BlockchainPage: React.FC = () => {
     void refreshGameState();
   }, [engine, isConnected, selectedAccount, refreshGameState]);
 
+  // Reset resume state when game ends or is abandoned
+  useEffect(() => {
+    if (!chainState) {
+      setResumeConfirmed(false);
+      setShowAbandonConfirm(false);
+    }
+  }, [chainState]);
+
+  const handleAbandonGame = async () => {
+    setTxLoading(true);
+    try {
+      await abandonGame();
+    } finally {
+      setTxLoading(false);
+    }
+  };
+
   const handleStartGame = async () => {
     setTxLoading(true);
     try {
       await startGame(selectedSetId);
+      setResumeConfirmed(true);
     } finally {
       setTxLoading(false);
     }
@@ -140,11 +162,13 @@ export const BlockchainPage: React.FC = () => {
                   onChange={(e) => setSelectedSetId(Number(e.target.value))}
                   className="flex-1 bg-slate-800 border border-white/10 text-white text-sm rounded-lg px-4 py-3 focus:outline-none focus:border-yellow-500/50 cursor-pointer"
                 >
-                  {[...availableSets].sort((a, b) => a.id - b.id).map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} (#{s.id}) &middot; {s.cards.length} cards
-                    </option>
-                  ))}
+                  {[...availableSets]
+                    .sort((a, b) => a.id - b.id)
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} (#{s.id}) &middot; {s.cards.length} cards
+                      </option>
+                    ))}
                 </select>
                 <button
                   onClick={() => previewSet(selectedSetId)}
@@ -164,7 +188,10 @@ export const BlockchainPage: React.FC = () => {
             </button>
 
             <div className="flex items-center justify-center gap-4 mt-4">
-              <Link to="/blockchain/creator" className="text-slate-500 hover:text-slate-300 text-xs">
+              <Link
+                to="/blockchain/creator"
+                className="text-slate-500 hover:text-slate-300 text-xs"
+              >
                 Creator Hub
               </Link>
               <Link to="/" className="text-slate-500 hover:text-slate-300 text-xs">
@@ -174,6 +201,144 @@ export const BlockchainPage: React.FC = () => {
           </div>
         </div>
         <SetPreviewOverlay />
+        <RotatePrompt />
+      </div>
+    );
+  }
+
+  // Game exists on-chain but user hasn't confirmed resume
+  if (!resumeConfirmed) {
+    return (
+      <div className="min-h-screen min-h-svh bg-slate-950 text-slate-200 font-sans selection:bg-yellow-500/30 flex flex-col">
+        <div className="flex-1 flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-slate-900 p-4 sm:p-6 lg:p-8 rounded-2xl lg:rounded-3xl border border-white/5 shadow-2xl w-full max-w-lg lg:max-w-none lg:w-auto">
+            <h3 className="text-lg sm:text-xl lg:text-2xl font-bold mb-1 sm:mb-2 text-white text-center">
+              Game in Progress
+            </h3>
+
+            {/* Connection Status & Account */}
+            <div className="flex items-center justify-center gap-1.5 mt-3 sm:mt-4 mb-3 sm:mb-4">
+              <div className="flex items-center gap-1.5 px-2 py-1 bg-slate-800 rounded-lg border border-white/5">
+                <div
+                  className={`w-2 h-2 rounded-full shrink-0 ${blockNumber !== null ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`}
+                />
+                <span className="text-[0.6rem] sm:text-xs font-mono text-slate-400">
+                  {blockNumber !== null ? `#${blockNumber.toLocaleString()}` : 'Offline'}
+                </span>
+              </div>
+              <select
+                value={selectedAccount?.address}
+                onChange={(e) => selectAccount(accounts.find((a) => a.address === e.target.value))}
+                className="bg-slate-800 border border-white/10 rounded-lg px-1.5 py-1 text-[0.6rem] sm:text-xs outline-none focus:border-yellow-500/50 min-w-0"
+              >
+                {accounts.map((acc) => (
+                  <option key={acc.address} value={acc.address}>
+                    {acc.source === 'dev' ? '🛠️ ' : ''}
+                    {acc.name} ({acc.address.slice(0, 6)}...)
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Board + stats in one row */}
+            {view && (
+              <div className="flex items-center justify-center gap-3 sm:gap-4 mb-4 sm:mb-6">
+                {/* Board cards */}
+                <div className="flex gap-1 sm:gap-1.5">
+                  {Array.from({ length: 5 }).map((_, i) => {
+                    const unit = view.board[4 - i];
+                    return (
+                      <div
+                        key={i}
+                        className={`w-11 h-[3.2rem] sm:w-14 sm:h-16 rounded-md sm:rounded-lg border flex flex-col items-center justify-center ${
+                          unit
+                            ? 'bg-slate-800 border-slate-600'
+                            : 'bg-slate-800/30 border-slate-700/30'
+                        }`}
+                      >
+                        {unit ? (
+                          <>
+                            <span className="text-base sm:text-lg lg:text-xl">
+                              {getCardEmoji(unit.id)}
+                            </span>
+                            <div className="flex gap-1 text-[0.5rem] sm:text-[0.6rem] font-bold mt-0.5">
+                              <span className="text-yellow-400">{unit.attack}</span>
+                              <span className="text-red-400">{unit.health}</span>
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-slate-700 text-[0.5rem] sm:text-xs">-</span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Stats */}
+                <div className="flex flex-col gap-0.5 pl-3 sm:pl-4 border-l border-white/10 text-left">
+                  <div>
+                    <span className="text-base sm:text-lg font-bold text-yellow-400">
+                      {view.round}
+                    </span>
+                    <span className="text-[0.6rem] sm:text-xs text-slate-500 ml-1">Round</span>
+                  </div>
+                  <div>
+                    <span className="text-base sm:text-lg font-bold text-green-400">
+                      {view.wins}
+                    </span>
+                    <span className="text-[0.6rem] sm:text-xs text-slate-500 ml-1">Wins</span>
+                  </div>
+                  <div>
+                    <span className="text-base sm:text-lg font-bold text-red-400">
+                      {view.lives}
+                    </span>
+                    <span className="text-[0.6rem] sm:text-xs text-slate-500 ml-1">Lives</span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {!showAbandonConfirm ? (
+              <div className="flex gap-2 sm:gap-3 justify-center">
+                <button
+                  onClick={() => setResumeConfirmed(true)}
+                  className="bg-yellow-500 hover:bg-yellow-400 text-slate-950 font-black px-5 sm:px-8 py-2.5 sm:py-3 rounded-full text-sm transition-all transform hover:scale-105 shadow-lg shadow-yellow-500/20"
+                >
+                  RESUME
+                </button>
+                <button
+                  onClick={() => setShowAbandonConfirm(true)}
+                  className="border border-red-500/30 text-red-400 hover:text-red-300 hover:border-red-500/60 font-bold px-5 sm:px-8 py-2.5 sm:py-3 rounded-full text-xs sm:text-sm transition-all"
+                >
+                  ABANDON
+                </button>
+              </div>
+            ) : (
+              <div className="flex gap-2 sm:gap-3 items-center justify-center">
+                <p className="text-xs text-red-300">Are you sure?</p>
+                <button
+                  onClick={handleAbandonGame}
+                  disabled={txLoading}
+                  className="bg-red-600 hover:bg-red-500 text-white font-bold px-4 py-2 rounded-lg text-xs transition-all disabled:opacity-50"
+                >
+                  {txLoading ? 'ABANDONING...' : 'YES'}
+                </button>
+                <button
+                  onClick={() => setShowAbandonConfirm(false)}
+                  className="bg-slate-700 hover:bg-slate-600 text-slate-300 font-bold px-4 py-2 rounded-lg text-xs transition-all"
+                >
+                  CANCEL
+                </button>
+              </div>
+            )}
+
+            <div className="text-center mt-3 sm:mt-4">
+              <Link to="/" className="text-slate-500 hover:text-slate-300 text-xs">
+                Back to Menu
+              </Link>
+            </div>
+          </div>
+        </div>
         <RotatePrompt />
       </div>
     );
